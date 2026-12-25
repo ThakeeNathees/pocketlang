@@ -1,7 +1,7 @@
 
 ## Tail call optimization implementation.
 
-from lang import clock
+from time import clock
 
 ## Reference:
 ## !!CON2019. TAIL CALL OPTIMIZATION (The musical)

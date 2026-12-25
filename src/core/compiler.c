@@ -694,11 +694,8 @@ static void eatString(Compiler* compiler, bool single_quote) {
 
     if (c == '\0') {
       syntaxError(compiler, makeErrToken(parser), "Non terminated string.");
+      pkByteBufferClear(&buff, parser->vm);
       return;
-
-      // Null byte is required by TK_EOF.
-      parser->current_char--;
-      break;
     }
 
     if (c == '$') {
@@ -716,6 +713,7 @@ static void eatString(Compiler* compiler, bool single_quote) {
           if (!utilIsName(c2)) {
             syntaxError(compiler, makeErrToken(parser),
                         "Expected '{' or identifier after '$'.");
+            pkByteBufferClear(&buff, parser->vm);
             return;
 
           } else { // Name interpolation (ie. "Hello $name!").
@@ -817,6 +815,7 @@ static char peekNextChar(Parser* parser) {
 // Advance the compiler by 1 char.
 static char eatChar(Parser* parser) {
   char c = peekChar(parser);
+  if (c == '\0') return c; //< Never go past the end of the source.
   parser->current_char++;
   if (c == '\n') parser->current_line++;
   return c;
@@ -1649,7 +1648,7 @@ GrammarRule rules[] = {  // Prefix       Infix             Infix Precedence
   /* TK_IS         */ { NULL,          exprBinaryOp,     PREC_TEST },
   /* TK_AND        */ { NULL,          exprAnd,          PREC_LOGICAL_AND },
   /* TK_OR         */ { NULL,          exprOr,           PREC_LOGICAL_OR },
-  /* TK_NOT        */ { exprUnaryOp,   NULL,             PREC_UNARY },
+  /* TK_NOT        */ { exprUnaryOp,   NULL,             NO_INFIX },
   /* TK_TRUE       */ { exprValue,     NULL,             NO_INFIX },
   /* TK_FALSE      */ { exprValue,     NULL,             NO_INFIX },
   /* TK_SELF       */ { exprSelf,      NULL,             NO_INFIX },
@@ -1686,7 +1685,8 @@ static void emitStoreGlobal(Compiler* compiler, int index) {
 
 // Emit opcode to push the value of [type] at the [index] in it's array.
 static void emitPushValue(Compiler* compiler, NameDefnType type, int index) {
-  ASSERT(index >= 0, OOPS);
+  // The error is already reported if the name isn't defined.
+  ASSERT(index >= 0 || type == NAME_NOT_DEFINED, OOPS);
 
   switch (type) {
     case NAME_NOT_DEFINED: {
@@ -1730,7 +1730,8 @@ static void emitPushValue(Compiler* compiler, NameDefnType type, int index) {
 // Emit opcode to store the stack top value to the named value to the [type]
 // at the [index] in it's array.
 static void emitStoreValue(Compiler* compiler, NameDefnType type, int index) {
-  ASSERT(index >= 0, OOPS);
+  // The error is already reported if the name isn't defined.
+  ASSERT(index >= 0 || type == NAME_NOT_DEFINED, OOPS);
 
   switch (type) {
     case NAME_NOT_DEFINED:
@@ -1962,13 +1963,21 @@ static void exprName(Compiler* compiler) {
         // and use emitPushName, emitStoreName for here and bellow.
         semanticError(compiler, tkname,
                       "Name '%.*s' is not defined.", length, start);
+
+      } else if (result.type == NAME_BUILTIN_FN ||
+                 result.type == NAME_BUILTIN_TY) {
+        semanticError(compiler, tkname,
+                      "Cannot modify builtin '%.*s'.", length, start);
       }
 
       // Push the named value.
       emitPushValue(compiler, name_type, index);
 
       // Compile the RHS of the assigned operation.
+      bool can_define = compiler->can_define;
+      compiler->can_define = false;
       compileExpression(compiler);
+      compiler->can_define = can_define;
 
       // Do the arithmatic operation of the assignment.
       emitAssignedOp(compiler, assignment);
