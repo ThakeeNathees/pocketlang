@@ -232,6 +232,27 @@ static void testMemory() {
   pkFreeVM(vm);
 }
 
+// Growing the stack moves it, while the calling script is still using it.
+static void reserveMany(PKVM* vm) {
+  pkReserveSlots(vm, 500);
+  pkNewList(vm, 0);
+  for (int i = 0; i < 100; i++) {
+    pkSetSlotString(vm, 400, "item");
+    pkListInsert(vm, 0, -1, 400);
+  }
+}
+
+static void testReserveSlots() {
+  PKVM* vm = newVM(0);
+  pkRegisterBuiltinFn(vm, "reserveMany", reserveMany, 0, NULL);
+  out[0] = '\0';
+  CHECK(run(vm, "def f(a)\n b = 2\n l = reserveMany()\n b += a\n"
+                " return [a, b, l.length, l[99]]\nend\nprint(f(1))")
+        == PK_RESULT_SUCCESS);
+  CHECK(strcmp(out, "[1, 3, 100, \"item\"]\n") == 0);
+  pkFreeVM(vm);
+}
+
 int main() {
   setvbuf(stdout, NULL, _IONBF, 0); // To see the failures before a crash.
   testCompileErrors();
@@ -241,6 +262,7 @@ int main() {
   testBudget();
   testNestedCalls();
   testMemory();
+  testReserveSlots();
   if (failed == 0) printf("Embedding tests passed\n");
   return failed != 0;
 }

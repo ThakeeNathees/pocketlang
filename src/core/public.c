@@ -137,6 +137,13 @@ PKVM* pkNewVM(PkConfiguration* config) {
   vm->min_heap_size = MIN_HEAP_SIZE;
   vm->heap_fill_percent = HEAP_FILL_PERCENT;
 
+  // With a small limit collect early and often. Otherwise many VMs that are
+  // running together would all do one large collection at the same time.
+  if (config->max_memory != 0) {
+    vm->min_heap_size = config->max_memory / 32;
+    vm->next_gc = vm->min_heap_size;
+  }
+
   vm->modules = newMap(vm);
   vm->search_paths = newList(vm, 8);
 

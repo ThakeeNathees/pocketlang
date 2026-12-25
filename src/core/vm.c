@@ -1369,12 +1369,10 @@ L_do_call:
         // vm->fiber so we're using fiber.
         fiber->sp = fiber->ret + 1;
 
-        // If the fiber has changed, Load the top frame to vm's execution
-        // variables.
-        if (vm->fiber != fiber) {
-          fiber = vm->fiber;
-          LOAD_FRAME();
-        }
+        // The fiber might have changed, or its stack was moved to grow it
+        // (pkReserveSlots). Either way our execution variables are outdated.
+        fiber = vm->fiber;
+        LOAD_FRAME();
 
         CHECK_ERROR();
 
