@@ -31,6 +31,14 @@ void reportCompileTimeError(PKVM* vm, const char* path, int line,
   pkWriteFn writefn = vm->config.stderr_write;
   if (writefn == NULL) return;
 
+  // The token could be longer than the source, and a token which contains new
+  // lines has the line number of its end. We need where it starts.
+  length = (int) strnlen(at, (size_t) (length > 0 ? length : 0));
+  line = 1;
+  for (const char* p = source; p < at; p++) {
+    if (*p == '\n') line++;
+  }
+
   pkByteBuffer buff;
   pkByteBufferInit(&buff);
   {
@@ -66,22 +74,11 @@ void reportCompileTimeError(PKVM* vm, const char* path, int line,
 
     int line_number_width = 5;
 
-    int curr_line = line;
-    const char* c = at;
-
     // Get the first character of the [start] line.
-    if (c != source) {
-      do {
-        c--;
-        if (*c == '\n') curr_line--;
-        if (c == source) break;
-      } while (curr_line >= start);
-    }
-
-    curr_line = start;
-    if (c != source) {
-      ASSERT(*c == '\n', OOPS);
-      c++; // Enter the line.
+    int curr_line = 1;
+    const char* c = source;
+    while (curr_line < start) {
+      if (*c++ == '\n') curr_line++;
     }
 
     // Print each lines.

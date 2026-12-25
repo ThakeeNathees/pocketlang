@@ -56,10 +56,9 @@ static inline bool isNumeric(Var var, double* value) {
 static inline bool isInteger(Var var, int64_t* value) {
   double number;
   if (isNumeric(var, &number)) {
-    // TODO: check if the number is larger for a 64 bit integer.
-    if (floor(number) == number) {
-      ASSERT(INT64_MIN <= number && number <= INT64_MAX,
-        "TODO: Large numbers haven't handled yet. Please report!");
+    // (double) INT64_MAX is rounded up to 2^63, which doesn't fit.
+    if (floor(number) == number &&
+        (double) INT64_MIN <= number && number < (double) INT64_MAX) {
       *value = (int64_t)(number);
       return true;
     }
@@ -635,8 +634,10 @@ DEF(coreExit,
     if (!validateInteger(vm, ARG(1), &value, "Argument 1")) return;
   }
 
-  // TODO: this actually needs to be the VM fiber being set to null though.
-  exit((int)value);
+  if (vm->config.exit_fn == NULL) {
+    RET_ERR(newString(vm, "exit() is not available."));
+  }
+  vm->config.exit_fn(vm, (int)value);
 }
 
 // List functions.
@@ -1673,7 +1674,7 @@ Var varPositive(PKVM* vm, Var v) {
 }
 
 Var varNegative(PKVM* vm, Var v) {
-  double n; if (isNumeric(v, &n)) return VAR_NUM(-AS_NUM(v));
+  double n; if (isNumeric(v, &n)) return VAR_NUM(-n);
   CHECK_INST_UNARY_OP("-self");
   UNSUPPORTED_UNARY_OP("unary -");
   return VAR_NULL;
@@ -1739,9 +1740,7 @@ Var varModulo(PKVM* vm, Var v1, Var v2, bool inplace) {
     return VAR_NULL;
   }
 
-  if (IS_OBJ_TYPE(v1, OBJ_STRING)) {
-    TODO; // "fmt" % v2.
-  }
+  // TODO: "fmt" % v2.
 
   CHECK_INST_BINARY_OP("%");
   UNSUPPORTED_BINARY_OP("%");
@@ -1772,7 +1771,11 @@ Var varMultiply(PKVM* vm, Var v1, Var v2, bool inplace) {
       // string so we're following the same rule here.
       if (right < 0) return VAR_OBJ(newString(vm, ""));
 
-      String* str = newStringLength(vm, "", left->length * (uint32_t) right);
+      if (right > INT32_MAX) right = INT32_MAX; //< Too large either way.
+      size_t length = (size_t) left->length * (size_t) right;
+      if (!vmCheckAllocation(vm, length)) return VAR_NULL;
+
+      String* str = newStringZeroed(vm, (uint32_t) length);
       char* buff = str->data;
       for (int i = 0; i < (int) right; i++) {
         memcpy(buff, left->data, left->length);
@@ -1894,6 +1897,7 @@ bool varContains(PKVM* vm, Var elem, Var container) {
   if (!IS_OBJ(container)) {
     VM_SET_ERROR(vm, stringFormat(vm, "'$' is not iterable.",
                  varTypeName(container)));
+    return false;
   }
   Object* obj = AS_OBJ(container);
 
@@ -1941,7 +1945,7 @@ bool varContains(PKVM* vm, Var elem, Var container) {
 
   VM_SET_ERROR(vm, stringFormat(vm, "Argument of type $ is not iterable.",
                varTypeName(container)));
-  return VAR_NULL;
+  return false;
 }
 
 bool varIsType(PKVM* vm, Var inst, Var type) {

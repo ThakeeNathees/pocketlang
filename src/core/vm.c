@@ -40,14 +40,37 @@ void* vmRealloc(PKVM* vm, void* memory, size_t old_size, size_t new_size) {
   ASSERT(!vm->collecting_garbage || new_size == 0,
          "No new allocation is allowed while garbage collection is running.");
 
-  if (new_size > 0 && vm->bytes_allocated > vm->next_gc) {
+  // Large allocations (ex: joining long strings) take much longer than an
+  // instruction, so they use the budget as well.
+  vm->budget -= (int64_t) (new_size / BUDGET_BYTES_PER_INSTRUCTION);
+
+  size_t max_memory = vm->config.max_memory;
+  if (new_size > 0 && (vm->bytes_allocated > vm->next_gc ||
+      (max_memory != 0 && vm->bytes_allocated > max_memory))) {
     ASSERT(vm->collecting_garbage == false, OOPS);
     vm->collecting_garbage = true;
     vmCollectGarbage(vm);
     vm->collecting_garbage = false;
+
+    // [new_size] isn't reachable yet so it's not counted by the GC. Leave some
+    // room below the limit, otherwise we would collect on every allocation.
+    if (max_memory != 0 &&
+        vm->bytes_allocated + new_size > max_memory - max_memory / 8) {
+      vm->out_of_memory = true;
+    }
   }
 
   return vm->config.realloc_fn(memory, new_size, vm->config.user_data);
+}
+
+bool vmCheckAllocation(PKVM* vm, size_t size) {
+  // The length of a string is 32 bits.
+  size_t max = vm->config.max_memory;
+  if (size < INT32_MAX && (max == 0 || size < max)) return true;
+  if (!VM_HAS_ERROR(vm)) {
+    VM_SET_ERROR(vm, newString(vm, "Not enough memory."));
+  }
+  return false;
 }
 
 void vmPushTempRef(PKVM* vm, Object* obj) {
@@ -287,6 +310,14 @@ PkResult vmCallMethod(PKVM* vm, Var self, Closure* fn,
   ASSERT(argc >= 0, "argc cannot be negative.");
   ASSERT(argc == 0 || argv != NULL, "argv was NULL when argc > 0.");
 
+  if (vm->native_depth >= MAX_NATIVE_DEPTH) {
+    if (vm->fiber != NULL && !VM_HAS_ERROR(vm)) {
+      VM_SET_ERROR(vm, newString(vm, "Maximum native call depth reached."));
+    }
+    if (ret != NULL) *ret = VAR_NULL;
+    return PK_RESULT_RUNTIME_ERROR;
+  }
+
   Fiber* fiber = newFiber(vm, fn);
   fiber->self = self;
   fiber->native = vm->fiber;
@@ -302,6 +333,7 @@ PkResult vmCallMethod(PKVM* vm, Var self, Closure* fn,
 
   Fiber* last = vm->fiber;
   if (last != NULL) vmPushTempRef(vm, &last->_super); // last.
+  vm->native_depth++;
   {
     if (fiber->closure->fn->is_native) {
 
@@ -317,9 +349,14 @@ PkResult vmCallMethod(PKVM* vm, Var self, Closure* fn,
 
     } else {
       result = vmRunFiber(vm, fiber);
+      // An error inside the called function stops the caller as well.
+      if (result == PK_RESULT_RUNTIME_ERROR && last != NULL) {
+        last->error = fiber->error;
+      }
     }
   }
 
+  vm->native_depth--;
   if (last != NULL) vmPopTempRef(vm); // last.
   vmPopTempRef(vm); // fiber.
 
@@ -468,6 +505,7 @@ Var vmImportModule(PKVM* vm, String* from, String* path) {
   do {
     // If we reached here. It's not a native module (ie. module's absolute path
     // is required to import and cache).
+    if (vm->config.resolve_path_fn == NULL) break;
     _resolved = vm->config.resolve_path_fn(vm, from_path, path->data);
     if (_resolved) break;
 
@@ -867,6 +905,28 @@ L_vm_main_loop:
   // and, declarations are not statements, If the macro DUMP_STACK isn't
   // defined, the next line become a declaration (Opcode instruction;).
   NO_OP;
+
+  if (--vm->budget < 0 || vm->out_of_memory) {
+    if (vm->out_of_memory) {
+      vm->out_of_memory = false;
+      RUNTIME_ERROR(newString(vm, "Not enough memory."));
+    }
+
+    if (!vm->has_budget) {
+      vm->budget = INT64_MAX;
+
+    } else if (vm->native_depth == 0) {
+      vm->budget++; //< This instruction isn't executed yet.
+      UPDATE_FRAME();
+      fiber->state = FIBER_YIELDED;
+      vm->paused = true;
+      return PK_RESULT_PAUSED;
+
+    } else if (vm->budget < -MAX_BUDGET_OVERRUN) {
+      RUNTIME_ERROR(newString(vm, "Function called by a native function took "
+                                  "too long."));
+    }
+  }
 
 #define _DUMP_STACK()           \
   do {                          \
@@ -1309,12 +1369,10 @@ L_do_call:
         // vm->fiber so we're using fiber.
         fiber->sp = fiber->ret + 1;
 
-        // If the fiber has changed, Load the top frame to vm's execution
-        // variables.
-        if (vm->fiber != fiber) {
-          fiber = vm->fiber;
-          LOAD_FRAME();
-        }
+        // The fiber might have changed, or its stack was moved to grow it
+        // (pkReserveSlots). Either way our execution variables are outdated.
+        fiber = vm->fiber;
+        LOAD_FRAME();
 
         CHECK_ERROR();
 
@@ -1443,7 +1501,8 @@ L_do_call:
         case OBJ_FIBER:
         case OBJ_CLASS:
         case OBJ_INST:
-          TODO; break;
+          RUNTIME_ERROR(stringFormat(vm, "'$' is not iterable.",
+                        varTypeName(seq)));
         default:
           UNREACHABLE();
       }

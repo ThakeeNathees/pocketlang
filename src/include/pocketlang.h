@@ -80,8 +80,6 @@ typedef struct PKVM PKVM;
 // till it's released with pkReleaseHandle().
 typedef struct PkHandle PkHandle;
 
-typedef enum PkVarType PkVarType;
-typedef enum PkResult PkResult;
 typedef struct PkConfiguration PkConfiguration;
 
 // C function pointer which is callable from pocketLang by native module
@@ -108,6 +106,10 @@ typedef void (*pkWriteFn) (PKVM* vm, const char* text);
 // allocated with pkRealloc() and the VM will claim the ownership of the
 // string.
 typedef char* (*pkReadFn) (PKVM* vm);
+
+// Called when a script calls exit(). The default one exits the process, set it
+// to NULL to make exit() a runtime error.
+typedef void (*pkExitFn) (PKVM* vm, int code);
 
 // A generic function thiat could be used by the PKVM to signal something to
 // the host application. The first argument is depend on the callback it's
@@ -168,7 +170,7 @@ typedef void (*pkDeleteInstanceFn) (PKVM* vm, void*);
 
 // Type enum of the pocketlang's first class types. Note that Object isn't
 // instanciable (as of now) but they're considered first calss.
-enum PkVarType {
+typedef enum PkVarType {
   PK_OBJECT = 0,
 
   PK_NULL,
@@ -184,11 +186,11 @@ enum PkVarType {
   PK_FIBER,
   PK_CLASS,
   PK_INSTANCE,
-};
+} PkVarType;
 
 // Result that pocketlang will return after a compilation or running a script
 // or a function or evaluating an expression.
-enum PkResult {
+typedef enum PkResult {
   PK_RESULT_SUCCESS = 0,    // Successfully finished the execution.
 
   // Note that this result is internal and will not be returned to the host
@@ -202,7 +204,10 @@ enum PkResult {
 
   PK_RESULT_COMPILE_ERROR,  // Compilation failed.
   PK_RESULT_RUNTIME_ERROR,  // An error occurred at runtime.
-};
+
+  // The instruction budget ran out. Call pkResume() to continue the script.
+  PK_RESULT_PAUSED,
+} PkResult;
 
 struct PkConfiguration {
 
@@ -215,6 +220,8 @@ struct PkConfiguration {
   pkWriteFn stdout_write;
   pkReadFn stdin_read;
 
+  pkExitFn exit_fn;
+
   // Import system callbacks.
   pkResolvePathFn resolve_path_fn;
   pkLoadScriptFn load_script_fn;
@@ -224,6 +231,11 @@ struct PkConfiguration {
   pkImportDL import_dl_fn;
   pkUnloadDL unload_dl_fn;
   #endif
+
+  // The number of bytes a script can keep alive before it's stopped with a
+  // runtime error, 0 means no limit. The VM's own objects are included (less
+  // than 1 MB). A single operation can go over the limit for a short time.
+  size_t max_memory;
 
   // If true stderr calls will use ansi color codes.
   bool use_ansi_escape;
@@ -322,6 +334,32 @@ PK_PUBLIC PkResult pkRunString(PKVM* vm, const char* source);
 
 // Run the file at [path] relative to the current working directory.
 PK_PUBLIC PkResult pkRunFile(PKVM* vm, const char* path);
+
+// Set how many instructions could be executed before the running script is
+// paused, a negative [count] means no limit (the default). When it runs out,
+// the function which is running the script returns PK_RESULT_PAUSED.
+//
+// Allocating memory uses the budget too, since a single instruction could copy
+// megabytes of data.
+//
+// A native function can call this with 0 to pause the script right after it
+// returns (ex: to wait for something in the host application).
+//
+// Functions called by a native function (ex: `_str` and operator methods)
+// cannot be paused. They'll run past the budget and the script is paused
+// afterwards, if they run for too long it's a runtime error.
+PK_PUBLIC void pkSetInstructionBudget(PKVM* vm, int64_t count);
+
+// Returns the remaining instructions, which is negative if the script had to
+// run past its budget, or if there is no limit.
+PK_PUBLIC int64_t pkGetInstructionBudget(const PKVM* vm);
+
+// Returns true if there is a paused script to resume.
+PK_PUBLIC bool pkIsPaused(const PKVM* vm);
+
+// Continue the paused script, set a new budget before calling this. Running
+// another script on the same VM drops the paused one.
+PK_PUBLIC PkResult pkResume(PKVM* vm);
 
 // FIXME:
 // Currently exit function will terminate the process which should exit from
