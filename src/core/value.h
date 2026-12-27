@@ -582,6 +582,10 @@ void varInitObject(Object* self, PKVM* vm, ObjectType type);
 
 String* newStringLength(PKVM* vm, const char* text, uint32_t length);
 
+// Allocate a string of the [length] filled with zeros. The caller should write
+// the content and update the hash.
+String* newStringZeroed(PKVM* vm, uint32_t length);
+
 String* newStringVaArgs(PKVM* vm, const char* fmt, va_list args);
 
 // An inline function/macro implementation of newString(). Set below 0 to 1, to

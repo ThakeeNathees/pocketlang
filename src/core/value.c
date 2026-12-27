@@ -272,6 +272,8 @@ void popMarkedObjects(PKVM* vm) {
 
 Var doubleToVar(double value) {
 #if VAR_NAN_TAGGING
+  // The other bits of a NaN could be read as a type and a pointer.
+  if (value != value) return (Var) 0x7ff8000000000000;
   return utilDoubleToBits(value);
 #else
 #error TODO:
@@ -304,6 +306,13 @@ String* newStringLength(PKVM* vm, const char* text, uint32_t length) {
   if (length != 0 && text != NULL) memcpy(string->data, text, length);
   string->hash = utilHashString(string->data);
 
+  return string;
+}
+
+String* newStringZeroed(PKVM* vm, uint32_t length) {
+  String* string = _allocateString(vm, length);
+  memset(string->data, 0, length);
+  string->hash = 0;
   return string;
 }
 
@@ -690,11 +699,11 @@ String* stringReplace(PKVM* vm, String* self,
     ? max_count
     : _MIN(count, max_count);
 
-  // TODO: New length can be overflow if the string is too large
-  // we should handle it here.
-
-  uint32_t length = _MAX(self->length,
-                    self->length + (new_->length - old->length) * count);
+  size_t length = self->length;
+  if (new_->length > old->length) {
+    length += (size_t) (new_->length - old->length) * (size_t) count;
+    if (!vmCheckAllocation(vm, length)) return self;
+  }
 
   String* replaced = self; // Will be allocated if any match found.
   int32_t replacedc = 0; // Replaced count so far.
@@ -711,7 +720,7 @@ String* stringReplace(PKVM* vm, String* self,
     // Note that since we're not allocating anything else here, this string
     // doesn't needs to pushed to VM's temp references.
     if (replacedc == 0) {
-      replaced = newStringLength(vm, "", length);
+      replaced = newStringZeroed(vm, (uint32_t) length);
       d = replaced->data;
     }
 
@@ -852,6 +861,7 @@ String* stringJoin(PKVM* vm, String* str1, String* str2) {
   if (str2->length == 0) return str1;
 
   size_t length = (size_t)str1->length + (size_t)str2->length;
+  if (vm->fiber != NULL && !vmCheckAllocation(vm, length)) return str1;
   String* string = _allocateString(vm, length);
 
   memcpy(string->data, str1->data, str1->length);

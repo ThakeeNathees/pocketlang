@@ -14,7 +14,7 @@
 
 // The maximum number of temporary object reference to protect them from being
 // garbage collected.
-#define MAX_TEMP_REFERENCE 64
+#define MAX_TEMP_REFERENCE 1024
 
 // The capacity of the builtin function array in the VM.
 #define BUILTIN_FN_CAPACITY 50
@@ -36,6 +36,17 @@
 // The heap size for the next GC will be calculated as the bytes we have
 // allocated so far plus the fill factor of it.
 #define HEAP_FILL_PERCENT 75
+
+// How far a function called by a native function could run past the budget
+// before it's a runtime error, since it cannot be paused.
+#define MAX_BUDGET_OVERRUN 100000
+
+// Allocating this many bytes costs the same budget as an instruction.
+#define BUDGET_BYTES_PER_INSTRUCTION 64
+
+// Maximum depth of native functions calling back to pocketlang functions, each
+// of them needs the C stack and a few temp references (MAX_TEMP_REFERENCE).
+#define MAX_NATIVE_DEPTH 100
 
 // Evaluated to "true" if a runtime error set on the current fiber.
 #define VM_HAS_ERROR(vm) (vm->fiber->error != NULL)
@@ -132,6 +143,18 @@ struct PKVM {
 
   // Current fiber.
   Fiber* fiber;
+
+  // Remaining instructions to execute, INT64_MAX if there is no limit.
+  int64_t budget;
+  bool has_budget;
+  bool paused; //< True if [fiber] is paused because of the budget.
+
+  // Set by the allocator if the script has used more than [max_memory], and
+  // the next instruction will raise a runtime error.
+  bool out_of_memory;
+
+  // Number of active vmCallMethod() calls.
+  int native_depth;
 };
 
 // A realloc() function wrapper which handles memory allocations of the VM.
@@ -144,6 +167,11 @@ struct PKVM {
 // If deallocating (free) using vmRealloc the old_size should be 0 as it's not
 // going to track deallocated bytes, instead use garbage collector to do it.
 void* vmRealloc(PKVM* vm, void* memory, size_t old_size, size_t new_size);
+
+// Returns true if [size] more bytes could be allocated without going over the
+// limit. Otherwise set a runtime error to the current fiber. Use it before
+// allocations where the size is controlled by the script.
+bool vmCheckAllocation(PKVM* vm, size_t size);
 
 // Create and return a new handle for the [value].
 PkHandle* vmNewHandle(PKVM* vm, Var value);

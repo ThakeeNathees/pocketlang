@@ -56,10 +56,9 @@ static inline bool isNumeric(Var var, double* value) {
 static inline bool isInteger(Var var, int64_t* value) {
   double number;
   if (isNumeric(var, &number)) {
-    // TODO: check if the number is larger for a 64 bit integer.
-    if (floor(number) == number) {
-      ASSERT(INT64_MIN <= number && number <= INT64_MAX,
-        "TODO: Large numbers haven't handled yet. Please report!");
+    // (double) INT64_MAX is rounded up to 2^63, which doesn't fit.
+    if (floor(number) == number &&
+        (double) INT64_MIN <= number && number < (double) INT64_MAX) {
       *value = (int64_t)(number);
       return true;
     }
@@ -572,6 +571,15 @@ DEF(coreMax,
   RET(a);
 }
 
+DEF(coreAbs,
+  "abs(value:Number) -> Number",
+  "Returns the absolute value of [value].") {
+
+  double value;
+  if (!validateNumeric(vm, ARG(1), &value, "Argument 1")) RET(VAR_NULL);
+  RET(VAR_NUM(fabs(value)));
+}
+
 DEF(corePrint,
   "print(...) -> Null",
   "Write each argument as space seperated, to the stdout and ends with a "
@@ -635,8 +643,10 @@ DEF(coreExit,
     if (!validateInteger(vm, ARG(1), &value, "Argument 1")) return;
   }
 
-  // TODO: this actually needs to be the VM fiber being set to null though.
-  exit((int)value);
+  if (vm->config.exit_fn == NULL) {
+    RET_ERR(newString(vm, "exit() is not available."));
+  }
+  vm->config.exit_fn(vm, (int)value);
 }
 
 // List functions.
@@ -706,6 +716,7 @@ static void initializeBuiltinFunctions(PKVM* vm) {
   INITIALIZE_BUILTIN_FN("ord",       coreOrd,      1);
   INITIALIZE_BUILTIN_FN("min",       coreMin,      2);
   INITIALIZE_BUILTIN_FN("max",       coreMax,      2);
+  INITIALIZE_BUILTIN_FN("abs",       coreAbs,      1);
   INITIALIZE_BUILTIN_FN("print",     corePrint,   -1);
   INITIALIZE_BUILTIN_FN("input",     coreInput,   -1);
   INITIALIZE_BUILTIN_FN("exit",      coreExit,    -1);
@@ -1278,6 +1289,33 @@ DEF(_mapHas,
   RET(VAR_BOOL(!IS_UNDEF(value)));
 }
 
+// Returns a new list with all the keys of the map, or all the values.
+static List* _mapToList(PKVM* vm, Map* self, bool keys) {
+  List* list = newList(vm, self->count);
+  vmPushTempRef(vm, &list->_super); // list.
+  for (uint32_t i = 0; i < self->capacity; i++) {
+    MapEntry* entry = &self->entries[i];
+    if (IS_UNDEF(entry->key)) continue; // Not in use.
+    listAppend(vm, list, keys ? entry->key : entry->value);
+  }
+  vmPopTempRef(vm); // list.
+  return list;
+}
+
+DEF(_mapKeys,
+  "Map.keys() -> List",
+  "Returns a list of all the keys in the map. The order is not defined, "
+  "but it's the same as the order of Map.values().") {
+  RET(VAR_OBJ(_mapToList(vm, (Map*) AS_OBJ(SELF), true)));
+}
+
+DEF(_mapValues,
+  "Map.values() -> List",
+  "Returns a list of all the values in the map, in the same order as "
+  "Map.keys().") {
+  RET(VAR_OBJ(_mapToList(vm, (Map*) AS_OBJ(SELF), false)));
+}
+
 DEF(_mapPop,
   "Map.pop(key:Var) -> Var",
   "Pops the value at the key and return it.") {
@@ -1475,7 +1513,9 @@ static void initializePrimitiveClasses(PKVM* vm) {
   ADD_METHOD(PK_MAP,    "clear",  _mapClear,       0);
   ADD_METHOD(PK_MAP,    "get",    _mapGet,        -1);
   ADD_METHOD(PK_MAP,    "has",    _mapHas,         1);
+  ADD_METHOD(PK_MAP,    "keys",   _mapKeys,        0);
   ADD_METHOD(PK_MAP,    "pop",    _mapPop,         1);
+  ADD_METHOD(PK_MAP,    "values", _mapValues,      0);
 
   ADD_METHOD(PK_METHOD_BIND, "bind", _methodBindBind, 1);
 
@@ -1673,7 +1713,7 @@ Var varPositive(PKVM* vm, Var v) {
 }
 
 Var varNegative(PKVM* vm, Var v) {
-  double n; if (isNumeric(v, &n)) return VAR_NUM(-AS_NUM(v));
+  double n; if (isNumeric(v, &n)) return VAR_NUM(-n);
   CHECK_INST_UNARY_OP("-self");
   UNSUPPORTED_UNARY_OP("unary -");
   return VAR_NULL;
@@ -1739,9 +1779,7 @@ Var varModulo(PKVM* vm, Var v1, Var v2, bool inplace) {
     return VAR_NULL;
   }
 
-  if (IS_OBJ_TYPE(v1, OBJ_STRING)) {
-    TODO; // "fmt" % v2.
-  }
+  // TODO: "fmt" % v2.
 
   CHECK_INST_BINARY_OP("%");
   UNSUPPORTED_BINARY_OP("%");
@@ -1772,7 +1810,11 @@ Var varMultiply(PKVM* vm, Var v1, Var v2, bool inplace) {
       // string so we're following the same rule here.
       if (right < 0) return VAR_OBJ(newString(vm, ""));
 
-      String* str = newStringLength(vm, "", left->length * (uint32_t) right);
+      if (right > INT32_MAX) right = INT32_MAX; //< Too large either way.
+      size_t length = (size_t) left->length * (size_t) right;
+      if (!vmCheckAllocation(vm, length)) return VAR_NULL;
+
+      String* str = newStringZeroed(vm, (uint32_t) length);
       char* buff = str->data;
       for (int i = 0; i < (int) right; i++) {
         memcpy(buff, left->data, left->length);
@@ -1894,6 +1936,7 @@ bool varContains(PKVM* vm, Var elem, Var container) {
   if (!IS_OBJ(container)) {
     VM_SET_ERROR(vm, stringFormat(vm, "'$' is not iterable.",
                  varTypeName(container)));
+    return false;
   }
   Object* obj = AS_OBJ(container);
 
@@ -1941,7 +1984,7 @@ bool varContains(PKVM* vm, Var elem, Var container) {
 
   VM_SET_ERROR(vm, stringFormat(vm, "Argument of type $ is not iterable.",
                varTypeName(container)));
-  return VAR_NULL;
+  return false;
 }
 
 bool varIsType(PKVM* vm, Var inst, Var type) {

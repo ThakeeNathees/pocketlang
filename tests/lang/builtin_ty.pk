@@ -208,5 +208,19 @@ bz = Bar.baz
 assert(bz._docs == "baz doc string")
 bz.bind(bar)()
 
+# Map.keys() and Map.values()
+m = {}
+assert(m.keys() == [] and m.values() == [])
+m = {"a": 1, "b": 2, 3: "c"}
+keys = m.keys(); values = m.values()
+assert(keys.length == 3 and values.length == 3)
+assert("a" in keys and "b" in keys and 3 in keys)
+for i in 0..keys.length
+  assert(m[keys[i]] == values[i])
+end
+m.pop("a")
+assert(m.keys().length == 2 and not ("a" in m.keys()))
+assert(keys.length == 3) # It's a copy.
+
 ## If we got here, that means all test were passed.
 print('All TESTS PASSED')

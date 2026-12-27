@@ -86,6 +86,7 @@ static void stderrWrite(PKVM* vm, const char* text);
 static void stdoutWrite(PKVM* vm, const char* text);
 static char* stdinRead(PKVM* vm);
 static char* loadScript(PKVM* vm, const char* path);
+static void exitProcess(PKVM* vm, int code);
 
 void* pkRealloc(PKVM* vm, void* ptr, size_t size) {
   ASSERT(vm->config.realloc_fn != NULL, "PKVM's allocator was NULL.");
@@ -101,6 +102,7 @@ PkConfiguration pkNewConfiguration() {
   config.stdout_write = stdoutWrite;
   config.stderr_write = stderrWrite;
   config.stdin_read = stdinRead;
+  config.exit_fn = exitProcess;
 #ifndef PK_NO_LIBS
   config.resolve_path_fn = pathResolveImport;
 
@@ -135,10 +137,18 @@ PKVM* pkNewVM(PkConfiguration* config) {
   vm->min_heap_size = MIN_HEAP_SIZE;
   vm->heap_fill_percent = HEAP_FILL_PERCENT;
 
+  // With a small limit collect early and often. Otherwise many VMs that are
+  // running together would all do one large collection at the same time.
+  if (config->max_memory != 0) {
+    vm->min_heap_size = config->max_memory / 32;
+    vm->next_gc = vm->min_heap_size;
+  }
+
   vm->modules = newMap(vm);
   vm->search_paths = newList(vm, 8);
 
   vm->builtins_count = 0;
+  vm->budget = INT64_MAX;
 
   // This is necessary to prevent garbage collection skip the entry in this
   // array while we're building it.
@@ -338,7 +348,37 @@ void pkReleaseHandle(PKVM* vm, PkHandle* handle) {
   DEALLOCATE(vm, handle, PkHandle);
 }
 
+void pkSetInstructionBudget(PKVM* vm, int64_t count) {
+  vm->has_budget = count >= 0;
+  vm->budget = vm->has_budget ? count : INT64_MAX;
+}
+
+int64_t pkGetInstructionBudget(const PKVM* vm) {
+  return vm->has_budget ? vm->budget : -1;
+}
+
+bool pkIsPaused(const PKVM* vm) {
+  return vm->paused;
+}
+
+PkResult pkResume(PKVM* vm) {
+  ASSERT(vm->paused, "There is no paused script to resume.");
+  vm->paused = false;
+  return vmRunFiber(vm, vm->fiber);
+}
+
+// Forget the paused script and the memory it used, since we're going to run
+// another one.
+static void dropPausedFiber(PKVM* vm) {
+  if (vm->native_depth == 0) vm->out_of_memory = false;
+  if (!vm->paused) return;
+  vm->paused = false;
+  vm->fiber = NULL;
+}
+
 PkResult pkRunString(PKVM* vm, const char* source) {
+
+  dropPausedFiber(vm);
 
   PkResult result = PK_RESULT_SUCCESS;
 
@@ -348,7 +388,10 @@ PkResult pkRunString(PKVM* vm, const char* source) {
   {
     module->path = newString(vm, "@(String)");
     result = compile(vm, module, source, NULL);
-    if (result != PK_RESULT_SUCCESS) return result;
+    if (result != PK_RESULT_SUCCESS) {
+      vmPopTempRef(vm); // module.
+      return result;
+    }
 
     // Module initialized needs to be set to true just before executing their
     // main function to avoid cyclic inclusion crash the VM.
@@ -373,6 +416,8 @@ PkResult pkRunFile(PKVM* vm, const char* path) {
 
   ASSERT(vm->config.load_script_fn != NULL,
          "No script loading functions defined.");
+
+  dropPausedFiber(vm);
 
   PkResult result = PK_RESULT_SUCCESS;
   Module* module = NULL;
@@ -1084,6 +1129,10 @@ void pkGetClass(PKVM* vm, int instance, int index) {
 
 // The default allocator that will be used to initialize the vm's configuration
 // if the host doesn't provided any allocators for us.
+static void exitProcess(PKVM* vm, int code) {
+  exit(code);
+}
+
 static void* defaultRealloc(void* memory, size_t new_size, void* _) {
   if (new_size == 0) {
     free(memory);

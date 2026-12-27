@@ -46,7 +46,7 @@ RELEASE_LIB     = $(RELEASE_DIR)$(LIB_DIR)$(TARGET_LIB)
 RELEASE_OBJS   := $(addprefix $(RELEASE_DIR)$(OBJ_DIR), $(OBJS))
 RELEASE_LIB_OBJS := $(addprefix $(RELEASE_DIR)$(OBJ_DIR), $(LIB_OBJS))
 
-.PHONY: debug release all clean lib-debug lib-release lib
+.PHONY: debug release all clean lib-debug lib-release lib test-embedding fuzz
 
 # default; target if run as `make`
 debug: $(DEBUG_TARGET) $(DEBUG_LIB)
@@ -89,6 +89,22 @@ $(RELEASE_LIB): $(RELEASE_LIB_OBJS)
 lib: lib-debug lib-release
 
 all: debug release lib
+
+# Tests for host applications which run untrusted scripts.
+EMBED_FLAGS = -g -O1 -D DEBUG -fsanitize=address,undefined $(INC_FLAGS)
+
+test-embedding:
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(EMBED_FLAGS) tests/native/embedding_test.c $(wildcard src/core/*.c src/libs/*.c) -o $(BUILD_DIR)embedding_test $(LDFLAGS)
+	$(BUILD_DIR)embedding_test
+
+# Search for crashes with random scripts, ex: make fuzz FUZZ_TIME=600
+FUZZ_TIME = 60
+
+fuzz:
+	@mkdir -p $(BUILD_DIR)fuzz_corpus
+	clang -g -O1 -D DEBUG -D PK_NO_LIBS -D PK_NO_DL -fsanitize=fuzzer,address $(INC_FLAGS) tests/native/fuzz.c $(wildcard src/core/*.c) -o $(BUILD_DIR)fuzz -lm
+	$(BUILD_DIR)fuzz $(BUILD_DIR)fuzz_corpus tests/lang -max_len=2000 -timeout=10 -max_total_time=$(FUZZ_TIME) -artifact_prefix=$(BUILD_DIR)
 
 clean:
 	rm -rf $(BUILD_DIR)
