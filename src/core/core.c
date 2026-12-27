@@ -571,6 +571,15 @@ DEF(coreMax,
   RET(a);
 }
 
+DEF(coreAbs,
+  "abs(value:Number) -> Number",
+  "Returns the absolute value of [value].") {
+
+  double value;
+  if (!validateNumeric(vm, ARG(1), &value, "Argument 1")) RET(VAR_NULL);
+  RET(VAR_NUM(fabs(value)));
+}
+
 DEF(corePrint,
   "print(...) -> Null",
   "Write each argument as space seperated, to the stdout and ends with a "
@@ -707,6 +716,7 @@ static void initializeBuiltinFunctions(PKVM* vm) {
   INITIALIZE_BUILTIN_FN("ord",       coreOrd,      1);
   INITIALIZE_BUILTIN_FN("min",       coreMin,      2);
   INITIALIZE_BUILTIN_FN("max",       coreMax,      2);
+  INITIALIZE_BUILTIN_FN("abs",       coreAbs,      1);
   INITIALIZE_BUILTIN_FN("print",     corePrint,   -1);
   INITIALIZE_BUILTIN_FN("input",     coreInput,   -1);
   INITIALIZE_BUILTIN_FN("exit",      coreExit,    -1);
