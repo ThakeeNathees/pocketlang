@@ -97,6 +97,7 @@ static void testTypeErrors() {
   // All of these used to read memory from an invalid address.
   const char* sources[] = { "8 in 2", "[][-true]", "x = -true", "x = -false",
     "'' % 5", "0 << 1e111", "bin(1e30)", "for i in print do end", "exit()",
+    "class A\nend\nA(1)", "class A\nend\nclass B is A\nend\nB(1, 2)",
   };
   PKVM* vm = newVM(0);
   for (int i = 0; i < (int)(sizeof(sources) / sizeof(*sources)); i++) {
@@ -206,6 +207,7 @@ static void testMemory() {
     "l = []; while true do l.append([]) end",
     "l = []; while true do l.append(1) end",
     "m = {}; i = 0; while true do m[i] = i; i += 1 end",
+    "m = {}; for i in 0..999 do m[i] = [i] end\n l = []; while true do l.append(m.keys()); l.append(m.values()) end",
     "def f(n) return 1 + f(n + 1) end\n f(0)",
   };
   PKVM* vm = newVM(limit);

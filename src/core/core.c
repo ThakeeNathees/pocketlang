@@ -1279,6 +1279,33 @@ DEF(_mapHas,
   RET(VAR_BOOL(!IS_UNDEF(value)));
 }
 
+// Returns a new list with all the keys of the map, or all the values.
+static List* _mapToList(PKVM* vm, Map* self, bool keys) {
+  List* list = newList(vm, self->count);
+  vmPushTempRef(vm, &list->_super); // list.
+  for (uint32_t i = 0; i < self->capacity; i++) {
+    MapEntry* entry = &self->entries[i];
+    if (IS_UNDEF(entry->key)) continue; // Not in use.
+    listAppend(vm, list, keys ? entry->key : entry->value);
+  }
+  vmPopTempRef(vm); // list.
+  return list;
+}
+
+DEF(_mapKeys,
+  "Map.keys() -> List",
+  "Returns a list of all the keys in the map. The order is not defined, "
+  "but it's the same as the order of Map.values().") {
+  RET(VAR_OBJ(_mapToList(vm, (Map*) AS_OBJ(SELF), true)));
+}
+
+DEF(_mapValues,
+  "Map.values() -> List",
+  "Returns a list of all the values in the map, in the same order as "
+  "Map.keys().") {
+  RET(VAR_OBJ(_mapToList(vm, (Map*) AS_OBJ(SELF), false)));
+}
+
 DEF(_mapPop,
   "Map.pop(key:Var) -> Var",
   "Pops the value at the key and return it.") {
@@ -1476,7 +1503,9 @@ static void initializePrimitiveClasses(PKVM* vm) {
   ADD_METHOD(PK_MAP,    "clear",  _mapClear,       0);
   ADD_METHOD(PK_MAP,    "get",    _mapGet,        -1);
   ADD_METHOD(PK_MAP,    "has",    _mapHas,         1);
+  ADD_METHOD(PK_MAP,    "keys",   _mapKeys,        0);
   ADD_METHOD(PK_MAP,    "pop",    _mapPop,         1);
+  ADD_METHOD(PK_MAP,    "values", _mapValues,      0);
 
   ADD_METHOD(PK_METHOD_BIND, "bind", _methodBindBind, 1);
 

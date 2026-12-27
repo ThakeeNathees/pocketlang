@@ -1323,7 +1323,8 @@ L_do_call:
         if (closure == NULL) {
           if (argc != 0) {
             String* msg = stringFormat(vm, "Expected exactly 0 argument(s) "
-                                       "for constructor $.", cls->name->data);
+                                       "for constructor $.",
+                                       ((Class*)AS_OBJ(callable))->name->data);
             RUNTIME_ERROR(msg);
           }
 
