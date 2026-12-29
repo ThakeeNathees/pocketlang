@@ -1104,12 +1104,10 @@ static char* stdinRead(PKVM* vm) {
 
   pkByteBuffer buff;
   pkByteBufferInit(&buff);
-  char c;
-  do {
-    c = (char) fgetc(stdin);
-    if (c == '\n') break;
+  int c;
+  while ((c = fgetc(stdin)) != EOF && c != '\n') {
     pkByteBufferWrite(&buff, vm, (uint8_t)c);
-  } while (c != EOF);
+  }
   pkByteBufferWrite(&buff, vm, '\0');
 
   char* str = pkRealloc(vm, NULL, buff.count);

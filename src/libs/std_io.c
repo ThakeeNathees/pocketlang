@@ -310,9 +310,9 @@ DEF(_fileGetLine,
 
   pkByteBuffer buff;
   pkByteBufferInit(&buff);
-  char c;
+  int c;
   do {
-    c = (char) fgetc(file->fp);
+    c = fgetc(file->fp);
 
     // End of file or error.
     if (c == EOF) {
